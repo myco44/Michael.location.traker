@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="sw">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kavishe Tracker Location</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    html, body {
+      height: 100%;
+      margin: 0;
+      font-family: sans-serif;
+      background: #0f172a;
+      color: #fff;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      padding: 12px;
+      background: #111827;
+      font-weight: bold;
+      font-size: 18px;
+      text-align: center;
+    }
+    .controls {
+      padding: 10px;
+      background: #1e293b;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    input, select, button {
+      padding: 8px;
+      border-radius: 8px;
+      border: none;
+      font-size: 14px;
+    }
+    input, select { flex: 1; min-width: 130px; }
+    button { cursor: pointer; font-weight: bold; background: #22c55e; color: #fff; }
+    button.danger { background: #ef4444; }
+    #map { flex: 1; width: 100%; }
+    .result {
+      padding: 10px;
+      background: #1e293b;
+      font-size: 14px;
+      max-height: 200px;
+      overflow-y: auto;
+    }
+    .instructions {
+      margin-top: 5px;
+      padding-left: 15px;
+    }
+    .instructions li { margin-bottom: 4px; }
+  </style>
+</head>
+<body>
+  <header>🗺️ Kavishe Tracker Location</header>
+  
+  <div class="controls">
+    <select id="fromPreset">
+      <option value="">— Chagua Sehemu ya Kuanzia —</option>
+      <option value="Kiboriloni, Moshi, Tanzania">Kiboriloni</option>
+      <option value="Mchunguni, Moshi, Tanzania">Mchunguni</option>
+      <option value="Mamsera, Rombo, Tanzania">Mamsera</option>
+      <option value="Kiangeni, Rombo, Tanzania">Kiangeni</option>
+    </select>
+    <input id="from" placeholder="Au andika kianzio" />
+    <select id="toPreset">
+      <option value="">— Chagua Sehemu ya Kwenda —</option>
+      <option value="Kiboriloni, Moshi, Tanzania">Kiboriloni</option>
+      <option value="Mchunguni, Moshi, Tanzania">Mchunguni</option>
+      <option value="Mamsera, Rombo, Tanzania">Mamsera</option>
+      <option value="Kiangeni, Rombo, Tanzania">Kiangeni</option>
+    </select>
+    <input id="to" placeholder="Au andika mwisho" />
+    <input id="speed" type="number" placeholder="Kasi (km/h)" />
+    <button id="gpsBtn">Tumia Nilipo Sasa</button>
+    <button id="routeBtn">Pata Njia</button>
+    <button id="clearBtn" class="danger">Futa</button>
+  </div>
+
+  <div id="map"></div>
+
+  <div class="result">
+    <p>Umbali: <span id="distance">—</span></p>
+    <p>Muda: <span id="eta">—</span></p>
+    <p><b>Maelekezo:</b></p>
+    <ol class="instructions" id="instructions"></ol>
+    <small>Bofya ramani mara ya kwanza → kianzio, mara ya pili → mwisho.</small>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const map = L.map('map').setView([-3.3349, 37.34], 12);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+      subdomains: ['a','b','c'],
+      maxZoom: 19
+    }).addTo(map);
+
+    let points = [];
+    let markers = [];
+    let routeLine = null;
+
+    const els = {
+      from: document.getElementById('from'),
+      to: document.getElementById('to'),
+      fromPreset: document.getElementById('fromPreset'),
+      toPreset: document.getElementById('toPreset'),
+      distance: document.getElementById('distance'),
+      eta: document.getElementById('eta'),
+      speed: document.getElementById('speed'),
+      routeBtn: document.getElementById('routeBtn'),
+      clearBtn: document.getElementById('clearBtn'),
+      gpsBtn: document.getElementById('gpsBtn'),
+      instructions: document.getElementById('instructions')
+    };
+
+    function clearAll(){
+      points = [];
+      markers.forEach(m=>map.removeLayer(m));
+      markers=[];
+      if(routeLine){ map.removeLayer(routeLine); routeLine=null; }
+      els.distance.textContent = '—';
+      els.eta.textContent = '—';
+      els.instructions.innerHTML = '';
+    }
+
+    async function getCoords(place){
+      const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(place)}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      if(data && data.length){
+        return [parseFloat(data[0].lon), parseFloat(data[0].lat)];
+      }
+      return null;
+    }
+
+    async function calculateRoute(p1, p2){
+      const url = `https://router.project-osrm.org/route/v1/driving/${p1[0]},${p1[1]};${p2[0]},${p2[1]}?overview=full&geometries=geojson&steps=true`;
+      const res = await fetch(url);
+      const data = await res.json();
+      if(data.routes && data.routes.length){
+        const r = data.routes[0];
+        if(routeLine){ map.removeLayer(routeLine); }
+        routeLine = L.geoJSON(r.geometry,{color:'lime',weight:5}).addTo(map);
+        map.fitBounds(routeLine.getBounds());
+
+        const distanceKm = (r.distance/1000).toFixed(2);
+        els.distance.textContent = distanceKm + ' km';
+
+        const speed = parseFloat(els.speed.value);
+        if(speed && speed>0){
+          const hours = distanceKm/speed;
+          const mins = Math.round(hours*60);
+          const h = Math.floor(mins/60);
+          const m = mins%60;
+          els.eta.textContent = h>0 ? `${h} saa ${m} dk` : `${m} dk`;
+        } else {
+          els.eta.textContent = 'Weka kasi sahihi';
+        }
+
+        // Maelekezo
+        els.instructions.innerHTML = '';
+        r.legs[0].steps.forEach(step=>{
+          const li = document.createElement('li');
+          li.textContent = step.maneuver.instruction || step.name || 'Endelea';
+          els.instructions.appendChild(li);
+        });
+      } else {
+        alert('Hakuna njia imepatikana.');
+      }
+    }
+
+    els.clearBtn.addEventListener('click', clearAll);
+
+    els.routeBtn.addEventListener('click', async ()=>{
+      clearAll();
+      const startPlace = els.from.value || els.fromPreset.value;
+      const endPlace = els.to.value || els.toPreset.value;
+      if(!startPlace || !endPlace){ 
+        alert('Weka sehemu zote mbili.');
+        return;
+      }
+      const start = await getCoords(startPlace);
+      const end = await getCoords(endPlace);
+      if(!start || !end){
+        alert('Sehemu haijapatikana.');
+        return;
+      }
+      points = [start, end];
+      markers.push(L.marker([start[1], start[0]]).addTo(map));
+      markers.push(L.marker([end[1], end[0]]).addTo(map));
+      calculateRoute(start, end);
+    });
+
+    els.gpsBtn.addEventListener('click', ()=>{
+      if(navigator.geolocation){
+        navigator.geolocation.getCurrentPosition(pos=>{
+          const {latitude, longitude} = pos.coords;
+          els.from.value = `${latitude},${longitude}`;
+          map.setView([latitude,longitude], 14);
+          L.marker([latitude,longitude]).addTo(map).bindPopup("Nilipo sasa").openPopup();
+        });
+      } else {
+        alert('GPS haipatikani kwenye kifaa chako.');
+      }
+    });
+
+    // Bofya kwenye ramani
+    map.on('click', function(e){
+      if(points.length === 2){ clearAll(); }
+      const {lat, lng} = e.latlng;
+      points.push([lng, lat]);
+      const marker = L.marker([lat,lng]).addTo(map);
+      markers.push(marker);
+      if(points.length === 2){
+        calculateRoute(points[0], points[1]);
+      }
+    });
+  </script>
+</body>
+</html>
